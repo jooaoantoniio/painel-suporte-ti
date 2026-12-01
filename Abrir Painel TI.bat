@@ -6,4 +6,10 @@ if not exist "%~dp0PainelTI.ps1" (
   pause
   exit /b 1
 )
-powershell -NoProfile -Command "Start-Process powershell -Verb RunAs -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File ' + [char]34 + '%~dp0PainelTI.ps1' + [char]34)"
+where powershell.exe >nul 2>&1
+if errorlevel 1 (
+  echo O Windows nao encontrou o PowerShell.
+  pause
+  exit /b 1
+)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','""%~dp0PainelTI.ps1""'"

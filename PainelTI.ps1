@@ -229,6 +229,32 @@ function Listar-Impressoras {
     Escrever-Log 'Listou impressoras'
 }
 
+# Script de instalação das impressoras no servidor (antigo "Impressoras Costão.bat").
+$ScriptImpressoras = '\\ATHENA\Users\Drivers\Deploy\Projeto Selene.ps1'
+
+function Instalar-Impressoras {
+    Titulo 'Instalar impressoras'
+    if (-not (Test-Path $ScriptImpressoras)) {
+        Erro "Não consegui acessar $ScriptImpressoras"
+        Aviso 'Confira se o PC está na rede e se a conta atual tem acesso ao ATHENA.'
+        Escrever-Log 'Instalar impressoras: servidor ATHENA inacessível'
+        return
+    }
+    $copia = Join-Path $env:TEMP 'Projeto Selene.ps1'
+    try { Copy-Item $ScriptImpressoras $copia -Force -ErrorAction Stop }
+    catch {
+        Erro "Falha ao copiar o script do ATHENA: $($_.Exception.Message)"
+        Escrever-Log "Instalar impressoras: falha ao copiar ($($_.Exception.Message))"
+        return
+    }
+    # O painel já roda como admin, então a janela nova herda o admin sem pedir de novo.
+    Write-Host 'Abrindo a instalação em outra janela. Aguarde ela terminar...' -ForegroundColor DarkGray
+    $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$copia`"" -Wait -PassThru
+    if ($proc.ExitCode -eq 0) { Ok 'Instalação das impressoras finalizada.' }
+    else { Aviso "A instalação terminou com código $($proc.ExitCode). Confira se as impressoras apareceram (opção 13)." }
+    Escrever-Log "Instalou impressoras (Projeto Selene.ps1, código $($proc.ExitCode))"
+}
+
 # ---------- Sistema ----------
 
 function Info-Sistema {
@@ -470,28 +496,6 @@ function Atualizacoes-Windows {
 
 # ---------- Microsoft 365 ----------
 
-function Status-Microsoft365 {
-    Titulo 'Vínculo do PC com a Microsoft (Entra ID / Intune)'
-    $s = dsregcmd /status
-    $s | Select-String 'AzureAdJoined|DomainJoined|WorkplaceJoined|TenantName|DeviceId|AzureAdPrt ' |
-        ForEach-Object { Write-Host "  $($_.Line.Trim())" }
-    Write-Host ''
-    Write-Host 'AzureAdJoined : YES = PC da empresa ligado ao Microsoft 365 (pode ser gerenciado pelo Intune).'
-    Escrever-Log 'Consultou dsregcmd /status'
-}
-
-function Sincronizar-Intune {
-    Titulo 'Sincronizar com o Intune'
-    $tarefas = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object TaskName -eq 'PushLaunch'
-    if ($tarefas) {
-        $tarefas | Start-ScheduledTask
-        Ok 'Sincronização pedida. As políticas e apps chegam em alguns minutos.'
-    } else {
-        Aviso 'Este PC ainda não está no Intune (depois do Business Premium ele aparece aqui).'
-    }
-    Escrever-Log 'Sincronização do Intune'
-}
-
 function Limpar-CacheTeams {
     Titulo 'Limpar cache do Teams'
     $usuario = Obter-UsuarioLogado
@@ -532,27 +536,26 @@ $opcoes = [ordered]@{
     '11' = @('Abrir Conexões de Rede', ${function:Abrir-ConexoesRede})
     '12' = @('Limpar fila de impressão travada', ${function:Limpar-FilaImpressao})
     '13' = @('Listar impressoras', ${function:Listar-Impressoras})
-    '14' = @('Informações do sistema', ${function:Info-Sistema})
-    '15' = @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador})
-    '16' = @('Monitor de recursos e processos', ${function:Monitor-Recursos})
-    '17' = @('Dispositivos com erro', ${function:Dispositivos-ComErro})
-    '18' = @('Atualizar drivers (Windows Update)', ${function:Atualizar-Drivers})
-    '19' = @('Backup dos drivers', ${function:Backup-Drivers})
-    '20' = @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows})
-    '21' = @('Vínculo com a Microsoft (Entra/Intune)', ${function:Status-Microsoft365})
-    '22' = @('Sincronizar com o Intune', ${function:Sincronizar-Intune})
-    '23' = @('Limpar cache do Teams', ${function:Limpar-CacheTeams})
-    '24' = @('Ver registro de ações deste PC', ${function:Ver-Log})
+    '14' = @('Instalar impressoras', ${function:Instalar-Impressoras})
+    '15' = @('Informações do sistema', ${function:Info-Sistema})
+    '16' = @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador})
+    '17' = @('Monitor de recursos e processos', ${function:Monitor-Recursos})
+    '18' = @('Dispositivos com erro', ${function:Dispositivos-ComErro})
+    '19' = @('Atualizar drivers (Windows Update)', ${function:Atualizar-Drivers})
+    '20' = @('Backup dos drivers', ${function:Backup-Drivers})
+    '21' = @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows})
+    '22' = @('Limpar cache do Teams', ${function:Limpar-CacheTeams})
+    '23' = @('Ver registro de ações deste PC', ${function:Ver-Log})
 }
 
 $grupos = [ordered]@{
     'MANUTENÇÃO DO SISTEMA' = '1', '2', '3', '4', '5', '6'
     'REDE E INTERNET'       = '7', '8', '9', '10', '11'
-    'IMPRESSÃO'             = '12', '13'
-    'DIAGNÓSTICO'           = '14', '15', '16'
-    'DRIVERS E ATUALIZAÇÕES' = '17', '18', '19', '20'
-    'MICROSOFT 365'         = '21', '22', '23'
-    'TI'                    = , '24'
+    'IMPRESSÃO'             = '12', '13', '14'
+    'DIAGNÓSTICO'           = '15', '16', '17'
+    'DRIVERS E ATUALIZAÇÕES' = '18', '19', '20', '21'
+    'MICROSOFT 365'         = , '22'
+    'TI'                    = , '23'
 }
 
 function Mostrar-Menu {
