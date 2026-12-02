@@ -515,6 +515,49 @@ function Limpar-CacheTeams {
     Escrever-Log "Limpou o cache do Teams de $($usuario.Nome)"
 }
 
+# Reparo do Office/Outlook instalado como Click-to-Run (o padrão do Microsoft 365).
+function Reparar-Office {
+    Titulo 'Reparar Microsoft 365 / Outlook'
+    $servico = Get-Service ClickToRunSvc -ErrorAction SilentlyContinue
+    if (-not $servico) {
+        Erro 'O Office deste PC não é Click-to-Run (ou não está instalado). Use Configurações > Aplicativos > Office > Modificar.'
+        Escrever-Log 'Reparar Office: ClickToRunSvc não encontrado'
+        return
+    }
+    if ($servico.Status -ne 'Running') {
+        Aviso "O serviço Click-to-Run está $($servico.Status). Tentando iniciar..."
+        try { Start-Service ClickToRunSvc -ErrorAction Stop } catch { Erro "Não consegui iniciar o ClickToRunSvc: $($_.Exception.Message)"; return }
+    }
+
+    # Arquitetura, idioma e pasta do instalador vêm do registro do Office; se não achar, usa o padrão.
+    $config = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' -ErrorAction SilentlyContinue
+    $plataforma = if ($config.Platform) { $config.Platform } else { 'x64' }
+    $idioma = if ($config.ClientCulture) { $config.ClientCulture } else { 'pt-br' }
+    $pasta = if ($config.ClientFolder) { $config.ClientFolder } else { Join-Path $env:CommonProgramFiles 'Microsoft Shared\ClickToRun' }
+    $exe = Join-Path $pasta 'OfficeClickToRun.exe'
+    if (-not (Test-Path $exe)) { Erro "Não encontrei $exe"; Escrever-Log 'Reparar Office: OfficeClickToRun.exe não encontrado'; return }
+
+    Write-Host "Office Click-to-Run encontrado ($plataforma, $idioma)."
+    Write-Host ''
+    Write-Host ' [1] Reparo rápido  - alguns minutos, não precisa de internet'
+    Write-Host ' [2] Reparo online  - mais completo, reinstala o Office (precisa de internet, leva mais tempo)'
+    Write-Host ' [0] Voltar'
+    $tipo = switch ((Read-Host 'Escolha').Trim()) {
+        '1' { 'QuickRepair' }
+        '2' { 'OnlineRepair' }
+        default { $null }
+    }
+    if (-not $tipo) { return }
+    Aviso 'Os programas do Office (Outlook, Word, Excel, Teams...) serão fechados. Salve o que estiver aberto.'
+    if (-not (Confirmar 'Continuar?')) { return }
+
+    Write-Host 'Abrindo o reparo do Office. Acompanhe na janela que vai aparecer...' -ForegroundColor DarkGray
+    $proc = Start-Process -FilePath $exe -ArgumentList "scenario=Repair platform=$plataforma culture=$idioma RepairType=$tipo DisplayLevel=True" -Wait -PassThru
+    if ($proc.ExitCode -eq 0) { Ok 'Reparo do Office finalizado. Peça para a pessoa abrir o Outlook de novo.' }
+    else { Aviso "O reparo terminou com código $($proc.ExitCode). Se o problema continuar, tente o reparo online." }
+    Escrever-Log "Reparar Office: $tipo (código $($proc.ExitCode))"
+}
+
 function Ver-Log {
     Titulo 'Últimas ações registradas neste PC'
     if (Test-Path $Log) { Get-Content $Log -Tail 20 } else { Write-Host 'Ainda não há registros.' }
@@ -545,7 +588,8 @@ $opcoes = [ordered]@{
     '20' = @('Backup dos drivers', ${function:Backup-Drivers})
     '21' = @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows})
     '22' = @('Limpar cache do Teams', ${function:Limpar-CacheTeams})
-    '23' = @('Ver registro de ações deste PC', ${function:Ver-Log})
+    '23' = @('Reparar Microsoft 365 / Outlook', ${function:Reparar-Office})
+    '24' = @('Ver registro de ações deste PC', ${function:Ver-Log})
 }
 
 $grupos = [ordered]@{
@@ -554,8 +598,8 @@ $grupos = [ordered]@{
     'IMPRESSÃO'             = '12', '13', '14'
     'DIAGNÓSTICO'           = '15', '16', '17'
     'DRIVERS E ATUALIZAÇÕES' = '18', '19', '20', '21'
-    'MICROSOFT 365'         = , '22'
-    'TI'                    = , '23'
+    'MICROSOFT 365'         = '22', '23'
+    'TI'                    = , '24'
 }
 
 function Mostrar-Menu {
