@@ -211,6 +211,33 @@ function Limpar-DNS {
 
 function Abrir-ConexoesRede { Start-Process ncpa.cpl; Escrever-Log 'Abriu Conexões de Rede' }
 
+function Reconectar-Athena {
+    Titulo 'Reconectar Athena'
+    Write-Host 'Verificando acesso ao servidor ATHENA...'
+    if (-not (Test-Connection -ComputerName 'athena' -Count 1 -Quiet -ErrorAction SilentlyContinue)) {
+        Erro 'Não foi possível localizar o servidor ATHENA.'
+        Aviso 'Verifique se a VPN está conectada.'
+        Escrever-Log 'Reconectar Athena: servidor indisponível'
+        return
+    }
+
+    Ok 'Servidor ATHENA encontrado.'
+    Write-Host 'Reconectando unidade I: ...'
+    & net.exe use 'I:' /delete /y 2>$null | Out-Null
+    & net.exe use 'I:' '\\athena\Users' '/persistent:yes'
+    $codigoSaida = $LASTEXITCODE
+    if ($codigoSaida -ne 0) {
+        Erro 'Falha ao mapear a unidade I:.'
+        Aviso 'Verifique suas permissões ou a conexão VPN.'
+        Escrever-Log "Reconectar Athena: falha ao mapear unidade I: (código $codigoSaida)"
+        return
+    }
+
+    Ok 'Unidade I: mapeada com sucesso.'
+    Start-Process explorer.exe -ArgumentList 'I:\'
+    Escrever-Log 'Reconectou unidade I: para \\athena\Users'
+}
+
 # ---------- Impressão ----------
 
 function Limpar-FilaImpressao {
@@ -227,6 +254,90 @@ function Listar-Impressoras {
     Titulo 'Impressoras instaladas'
     Get-Printer | Select-Object Name, PrinterStatus, PortName, Default | Format-Table -AutoSize
     Escrever-Log 'Listou impressoras'
+}
+
+function Testar-Impressora {
+    Titulo 'Localizar e testar impressora por setor'
+    $termo = (Read-Host 'Digite o nome ou setor da impressora').Trim()
+    if (-not $termo) {
+        Aviso 'Digite o nome ou setor para localizar uma impressora.'
+        return
+    }
+
+    $impressoras = @(Get-Printer -ErrorAction Stop | Where-Object {
+        $_.Name.IndexOf($termo, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+    })
+    if ($impressoras.Count -eq 0) {
+        Aviso "Nenhuma impressora instalada corresponde a '$termo'."
+        Escrever-Log "Teste impressora: nenhuma correspondência para '$termo'"
+        return
+    }
+
+    if ($impressoras.Count -gt 1) {
+        Write-Host 'Mais de uma impressora corresponde à busca:'
+        for ($i = 0; $i -lt $impressoras.Count; $i++) {
+            Write-Host (' [{0}] {1}' -f ($i + 1), $impressoras[$i].Name)
+        }
+        $selecao = (Read-Host 'Digite o número da impressora').Trim()
+        $indice = 0
+        if (-not [int]::TryParse($selecao, [ref]$indice) -or $indice -lt 1 -or $indice -gt $impressoras.Count) {
+            Aviso 'Seleção inválida. Execute a busca novamente e escolha um número da lista.'
+            return
+        }
+        $impressora = $impressoras[$indice - 1]
+    } else {
+        $impressora = $impressoras[0]
+    }
+
+    $porta = Get-PrinterPort -Name $impressora.PortName -ErrorAction Stop
+    $endereco = $porta.PrinterHostAddress
+    if (-not $endereco -and $impressora.PortName -match '^(?:IP_)?(?<Address>(?:\d{1,3}\.){3}\d{1,3})$') {
+        $endereco = $Matches.Address
+    }
+    if (-not $endereco) {
+        Erro "A porta '$($impressora.PortName)' não informa o IP da impressora."
+        Aviso 'Impressoras compartilhadas ou WSD podem não expor o IP neste computador.'
+        Escrever-Log "Teste impressora: IP não disponível para $($impressora.Name)"
+        return
+    }
+
+    try {
+        $enderecos = [System.Net.Dns]::GetHostAddresses($endereco)
+        $ip = $enderecos | Where-Object {
+            $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork
+        } | Select-Object -First 1
+        if (-not $ip) { $ip = $enderecos | Select-Object -First 1 }
+    } catch {
+        Erro "Não foi possível resolver o endereço '$endereco': $($_.Exception.Message)"
+        Escrever-Log "Teste impressora: falha ao resolver $endereco ($($_.Exception.Message))"
+        return
+    }
+    if (-not $ip) {
+        Erro "Nenhum endereço IP foi encontrado para '$endereco'."
+        Escrever-Log "Teste impressora: nenhum IP encontrado para $endereco"
+        return
+    }
+
+    $ipTexto = $ip.IPAddressToString
+    Write-Host "Impressora: $($impressora.Name)"
+    Write-Host "IP: $ipTexto"
+
+    $portaTeste = if ($porta.LprQueueName) { 515 } elseif ($porta.PortNumber -gt 0) { $porta.PortNumber } else { $null }
+    if ($portaTeste) {
+        $teste = Test-NetConnection -ComputerName $ipTexto -Port $portaTeste -InformationLevel Detailed -WarningAction SilentlyContinue
+        $teste | Format-List ComputerName, RemoteAddress, RemotePort, InterfaceAlias, SourceAddress, TcpTestSucceeded
+        if ($teste.TcpTestSucceeded) { Ok "Porta TCP $portaTeste acessível." }
+        else { Erro "Não foi possível conectar à porta TCP $portaTeste." }
+        $status = if ($teste.TcpTestSucceeded) { 'OK' } else { 'falhou' }
+        Escrever-Log "Teste impressora: $($impressora.Name) | $ipTexto | TCP/$portaTeste $status"
+    } else {
+        $teste = Test-NetConnection -ComputerName $ipTexto -InformationLevel Detailed -WarningAction SilentlyContinue
+        $teste | Format-List ComputerName, RemoteAddress, PingSucceeded
+        if ($teste.PingSucceeded) { Ok 'Impressora respondeu ao teste de rede.' }
+        else { Erro 'A impressora não respondeu ao teste de rede.' }
+        $status = if ($teste.PingSucceeded) { 'OK' } else { 'falhou' }
+        Escrever-Log "Teste impressora: $($impressora.Name) | $ipTexto | ping $status"
+    }
 }
 
 # Script de instalação das impressoras no servidor (antigo "Impressoras Costão.bat").
@@ -515,6 +626,22 @@ function Limpar-CacheTeams {
     Escrever-Log "Limpou o cache do Teams de $($usuario.Nome)"
 }
 
+function Instalar-PowerBI {
+    Titulo 'Instalar Power BI Desktop'
+    Write-Host 'Abrindo a página oficial de download do Power BI Desktop.'
+    Start-Process 'https://www.microsoft.com/pt-br/download/details.aspx?id=58494'
+    Ok 'Página de download aberta no navegador.'
+    Escrever-Log 'Abriu a página oficial de download do Power BI Desktop'
+}
+
+function Instalar-Office365 {
+    Titulo 'Instalar Microsoft 365'
+    Write-Host 'Entre com a conta Microsoft 365 licenciada e escolha Instalar aplicativos.'
+    Start-Process 'https://www.office.com/'
+    Ok 'Página do Microsoft 365 aberta no navegador.'
+    Escrever-Log 'Abriu a página de instalação do Microsoft 365'
+}
+
 # Reparo do Office/Outlook instalado como Click-to-Run (o padrão do Microsoft 365).
 function Reparar-Office {
     Titulo 'Reparar Microsoft 365 / Outlook'
@@ -577,29 +704,33 @@ $opcoes = [ordered]@{
     '9'  = @('Testes de conectividade', ${function:Testar-Conexao})
     '10' = @('Limpar cache de DNS', ${function:Limpar-DNS})
     '11' = @('Abrir Conexões de Rede', ${function:Abrir-ConexoesRede})
-    '12' = @('Limpar fila de impressão travada', ${function:Limpar-FilaImpressao})
-    '13' = @('Listar impressoras', ${function:Listar-Impressoras})
-    '14' = @('Instalar impressoras', ${function:Instalar-Impressoras})
-    '15' = @('Informações do sistema', ${function:Info-Sistema})
-    '16' = @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador})
-    '17' = @('Monitor de recursos e processos', ${function:Monitor-Recursos})
-    '18' = @('Dispositivos com erro', ${function:Dispositivos-ComErro})
-    '19' = @('Atualizar drivers (Windows Update)', ${function:Atualizar-Drivers})
-    '20' = @('Backup dos drivers', ${function:Backup-Drivers})
-    '21' = @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows})
-    '22' = @('Limpar cache do Teams', ${function:Limpar-CacheTeams})
-    '23' = @('Reparar Microsoft 365 / Outlook', ${function:Reparar-Office})
-    '24' = @('Ver registro de ações deste PC', ${function:Ver-Log})
+    '12' = @('Reconectar Athena', ${function:Reconectar-Athena})
+    '13' = @('Limpar fila de impressão travada', ${function:Limpar-FilaImpressao})
+    '14' = @('Listar impressoras', ${function:Listar-Impressoras})
+    '15' = @('Instalar impressoras', ${function:Instalar-Impressoras})
+    '16' = @('Localizar e testar impressora por setor', ${function:Testar-Impressora})
+    '17' = @('Informações do sistema', ${function:Info-Sistema})
+    '18' = @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador})
+    '19' = @('Monitor de recursos e processos', ${function:Monitor-Recursos})
+    '20' = @('Dispositivos com erro', ${function:Dispositivos-ComErro})
+    '21' = @('Atualizar drivers (Windows Update)', ${function:Atualizar-Drivers})
+    '22' = @('Backup dos drivers', ${function:Backup-Drivers})
+    '23' = @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows})
+    '24' = @('Limpar cache do Teams', ${function:Limpar-CacheTeams})
+    '25' = @('Reparar Microsoft 365 / Outlook', ${function:Reparar-Office})
+    '26' = @('Instalar Power BI Desktop', ${function:Instalar-PowerBI})
+    '27' = @('Instalar Microsoft 365 / Office', ${function:Instalar-Office365})
+    '28' = @('Ver registro de ações deste PC', ${function:Ver-Log})
 }
 
 $grupos = [ordered]@{
     'MANUTENÇÃO DO SISTEMA' = '1', '2', '3', '4', '5', '6'
-    'REDE E INTERNET'       = '7', '8', '9', '10', '11'
-    'IMPRESSÃO'             = '12', '13', '14'
-    'DIAGNÓSTICO'           = '15', '16', '17'
-    'DRIVERS E ATUALIZAÇÕES' = '18', '19', '20', '21'
-    'MICROSOFT 365'         = '22', '23'
-    'TI'                    = , '24'
+    'REDE E INTERNET'       = '7', '8', '9', '10', '11', '12'
+    'IMPRESSÃO'             = '13', '14', '15', '16'
+    'DIAGNÓSTICO'           = '17', '18', '19'
+    'DRIVERS E ATUALIZAÇÕES' = '20', '21', '22', '23'
+    'MICROSOFT 365'         = '24', '25', '26', '27'
+    'TI'                    = , '28'
 }
 
 function Mostrar-Menu {
