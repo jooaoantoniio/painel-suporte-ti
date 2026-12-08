@@ -637,7 +637,7 @@ function Instalar-PowerBI {
 function Instalar-Office365 {
     Titulo 'Instalar Microsoft 365'
     Write-Host 'Entre com a conta Microsoft 365 licenciada e escolha Instalar aplicativos.'
-    Start-Process 'https://www.office.com/'
+    Start-Process 'https://www.microsoft.com/pt-br/microsoft-365/download-office'
     Ok 'Página do Microsoft 365 aberta no navegador.'
     Escrever-Log 'Abriu a página de instalação do Microsoft 365'
 }
