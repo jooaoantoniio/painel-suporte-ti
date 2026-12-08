@@ -11,5 +11,6 @@ Na seção **IMPRESSÃO**, use **Localizar e testar impressora por setor** para 
 uma impressora instalada pelo nome/setor, conferir o IP e executar `Test-NetConnection`.
 
 Na seção **MICROSOFT 365**, use **Instalar Power BI Desktop** para abrir a página
-oficial de download da Microsoft ou **Instalar Microsoft 365 / Office** para abrir
-a página oficial de download do Office. A instalação do Office requer uma conta Microsoft 365 licenciada.
+oficial de download da Microsoft ou **Instalar Microsoft 365 / Office** para instalar
+o pacote do Office que fica no servidor KRATOS (`RepositorioTI\Documentação TIC\Instalação Pacotes Office\Office 365`).
+Essa opção só funciona na rede interna ou pela VPN.

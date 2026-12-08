@@ -634,12 +634,66 @@ function Instalar-PowerBI {
     Escrever-Log 'Abriu a página oficial de download do Power BI Desktop'
 }
 
+# Pacote de instalação do Office no servidor (setup.exe + XML de configuração, ou um instalador .exe).
+$PastaOffice365 = '\\kratos\RepositorioTI\Documentação TIC\Instalação Pacotes Office\Office 365'
+
 function Instalar-Office365 {
     Titulo 'Instalar Microsoft 365'
-    Write-Host 'Entre com a conta Microsoft 365 licenciada e escolha Instalar aplicativos.'
-    Start-Process 'https://www.microsoft.com/pt-br/microsoft-365/download-office'
-    Ok 'Página do Microsoft 365 aberta no navegador.'
-    Escrever-Log 'Abriu a página de instalação do Microsoft 365'
+    if (-not (Test-Path -LiteralPath $PastaOffice365)) {
+        Erro "Não consegui acessar $PastaOffice365"
+        Aviso 'Confira se o PC está na rede/VPN e se a conta atual tem acesso ao KRATOS.'
+        Escrever-Log 'Instalar Microsoft 365: servidor KRATOS inacessível'
+        return
+    }
+
+    $arquivos = Get-ChildItem -LiteralPath $PastaOffice365 -File
+    $setup = $arquivos | Where-Object Name -eq 'setup.exe' | Select-Object -First 1
+    $xmls = @($arquivos | Where-Object Extension -eq '.xml')
+    $exes = @($arquivos | Where-Object Extension -eq '.exe')
+
+    if ($setup -and $xmls.Count -gt 0) {
+        $xml = $xmls[0]
+        if ($xmls.Count -gt 1) {
+            Write-Host 'Configurações disponíveis:'
+            for ($i = 0; $i -lt $xmls.Count; $i++) { Write-Host "  [$($i + 1)] $($xmls[$i].Name)" }
+            $escolha = Read-Host 'Escolha a configuração (Enter para cancelar)'
+            if (-not ($escolha -match '^\d+$' -and [int]$escolha -ge 1 -and [int]$escolha -le $xmls.Count)) {
+                Aviso 'Instalação cancelada.'
+                return
+            }
+            $xml = $xmls[[int]$escolha - 1]
+        }
+        $arquivo = $setup.FullName
+        $argumentos = @('/configure', "`"$($xml.FullName)`"")
+        $descricao = "setup.exe /configure $($xml.Name)"
+    }
+    elseif ($exes.Count -eq 1) {
+        $arquivo = $exes[0].FullName
+        $argumentos = @()
+        $descricao = $exes[0].Name
+    }
+    else {
+        Aviso 'Não encontrei um instalador único na pasta. Abrindo a pasta para escolher manualmente.'
+        Start-Process explorer.exe -ArgumentList "`"$PastaOffice365`""
+        Escrever-Log 'Instalar Microsoft 365: abriu a pasta do pacote no KRATOS'
+        return
+    }
+
+    Write-Host "Executando $descricao ..." -ForegroundColor DarkGray
+    Write-Host 'A instalação pode demorar vários minutos. Aguarde terminar...' -ForegroundColor DarkGray
+    try {
+        $params = @{ FilePath = $arquivo; WorkingDirectory = $PastaOffice365; Wait = $true; PassThru = $true; ErrorAction = 'Stop' }
+        if ($argumentos.Count) { $params.ArgumentList = $argumentos }
+        $proc = Start-Process @params
+    }
+    catch {
+        Erro "Falha ao iniciar o instalador: $($_.Exception.Message)"
+        Escrever-Log "Instalar Microsoft 365: falha ao iniciar ($($_.Exception.Message))"
+        return
+    }
+    if ($proc.ExitCode -eq 0) { Ok 'Instalação do Microsoft 365 finalizada.' }
+    else { Aviso "O instalador terminou com código $($proc.ExitCode)." }
+    Escrever-Log "Instalou Microsoft 365 ($descricao, código $($proc.ExitCode))"
 }
 
 # Reparo do Office/Outlook instalado como Click-to-Run (o padrão do Microsoft 365).
