@@ -2,6 +2,8 @@
 
 Painel em PowerShell para o suporte do dia a dia nas máquinas Windows: limpeza de temporários, fila de impressão, cache do Teams, diagnóstico de hardware e outras rotinas. Registra tudo o que foi feito em um log.
 
+![Menu principal do Painel de Suporte TI](docs/painel.png)
+
 Para abrir, dê dois cliques em `Abrir Painel TI.bat` (pede permissão de administrador).
 
 Na seção **REDE E INTERNET**, a opção **Reconectar Athena** verifica se o servidor
