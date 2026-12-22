@@ -101,11 +101,100 @@ function Limpar-Temporarios {
     Escrever-Log "Limpeza de temporários: $(MB $total)"
 }
 
-function Limpeza-Avancada {
-    Titulo 'Limpeza de disco avançada'
-    Write-Host 'Abre a Limpeza de Disco do Windows (inclui arquivos de sistema e de atualizações).'
-    Start-Process cleanmgr.exe -ArgumentList '/d C:'
-    Escrever-Log 'Abriu a Limpeza de Disco'
+# Apaga os arquivos que batem com o filtro, também nas subpastas (como o "del /f /s /q").
+# Devolve quantos bytes foram de fato apagados; arquivos em uso são ignorados.
+function Remover-Arquivos([string]$pasta, [string]$filtro = '*') {
+    if (-not (Test-Path -LiteralPath $pasta)) { return 0 }
+    $liberado = 0
+    foreach ($f in Get-ChildItem -LiteralPath $pasta -Recurse -Force -File -Filter $filtro -ErrorAction SilentlyContinue) {
+        try { $tam = $f.Length; Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $liberado += $tam } catch {}
+    }
+    return $liberado
+}
+
+# Limpeza Temporários 3.0: sistema + todos os perfis de usuário + navegadores e aplicativos.
+function Limpeza-Temporarios3 {
+    Titulo 'Limpeza Temporários 3.0'
+    Aviso 'Vai FECHAR Edge, Chrome, Firefox, Vivaldi, Brave e OneDrive, esvaziar a Lixeira e DESATIVAR a hibernação.'
+    Write-Host 'Limpa o Windows e TODOS os perfis de usuário deste PC. Salve o que estiver aberto nos navegadores.'
+    if (-not (Confirmar 'Continuar?')) { Aviso 'Operação cancelada.'; return }
+    $total = 0
+
+    # --- Etapa 1: sistema ---
+    Write-Host ''
+    Write-Host '[+] Limpando Lixeira, temporários do Windows e desativando a hibernação...' -ForegroundColor DarkCyan
+    powercfg.exe /hibernate off
+    Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+    $win = "$env:SystemDrive\Windows"
+    $total += Remover-Arquivos "$win\Temp"
+    $total += Remover-Arquivos "$win\Logs\CBS" '*.log'
+    $total += Remover-Arquivos "$win\Panther" '*.log'
+    $total += Remover-Arquivos "$win\SoftwareDistribution" '*.log'
+    if (Test-Path "$win\setupact.log") { $total += (Get-Item "$win\setupact.log").Length; Remove-Item "$win\setupact.log" -Force -ErrorAction SilentlyContinue }
+    Write-Host '    - Limpando cache do Prefetch...'
+    $total += Remover-Arquivos "$env:SystemRoot\Prefetch"
+    $total += Remover-Arquivos "$env:ProgramData\VMware\logs" '*.log'
+    $total += Remover-Arquivos "$env:ProgramFiles\Google\Chrome\Application\SetupMetrics" '*.pma'
+    $total += Remover-Arquivos "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\SetupMetrics" '*.pma'
+    Write-Host ("    Sistema: {0} liberados" -f (MB $total))
+
+    # --- Etapa 2: perfis de usuário ---
+    Write-Host ''
+    Write-Host '[+] Limpando temporários de TODOS os perfis de usuário...' -ForegroundColor DarkCyan
+    # Fecha os programas uma vez só, para os arquivos não ficarem bloqueados.
+    Get-Process msedge, chrome, firefox, vivaldi, brave, OneDrive -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+
+    $cachesNavegador = 'Cache\Cache_Data', 'Code Cache\js', 'Code Cache\wasm', 'GPUCache',
+        'Service Worker\CacheStorage', 'Service Worker\Database', 'Service Worker\ScriptCache'
+    $navegadores = 'AppData\Local\Microsoft\Edge\User Data', 'AppData\Local\Google\Chrome\User Data',
+        'AppData\Local\Vivaldi\User Data', 'AppData\Local\BraveSoftware\Brave-Browser\User Data'
+
+    foreach ($u in Get-ChildItem "$env:SystemDrive\Users" -Directory -Force -ErrorAction SilentlyContinue) {
+        $p = $u.FullName
+        if (-not (Test-Path "$p\AppData\Local")) { continue }
+        $antes = $total
+
+        # Temp, logs e dumps
+        $total += Remover-Arquivos "$p\AppData\Local\Temp"
+        $total += Remover-Arquivos "$p\AppData\Local\CrashDumps" '*.dmp'
+        $total += Remover-Arquivos "$p\AppData\Local\Microsoft" '*.log'
+        $total += Remover-Arquivos "$p\AppData\Local\Microsoft\Windows\Explorer" '*.db'
+        $total += Remover-Arquivos "$p\AppData\Local\Microsoft\Windows\WebCache" '*.log'
+
+        # Aplicativos: Adobe, Spotify, OneDrive, TeamViewer
+        $total += Remover-Arquivos "$p\AppData\Roaming\Adobe\Common\Media Cache files"
+        $total += Remover-Arquivos "$p\AppData\Roaming\Adobe" '*.log'
+        $total += Remover-Arquivos "$p\AppData\Local\Spotify\Data"
+        $total += Remover-Arquivos "$p\AppData\Local\Spotify\Browser\Cache\Cache_Data"
+        $total += Remover-Arquivos "$p\AppData\Local\Spotify\Browser\GPUCache"
+        $total += Remover-Arquivos "$p\AppData\Local\Microsoft\OneDrive" '*.odl'
+        $total += Remover-Arquivos "$p\AppData\Local\Microsoft\OneDrive\setup\logs" '*.log'
+        $total += Remover-Arquivos "$p\AppData\Local\TeamViewer\EdgeBrowserControl\Persistent"
+
+        # Navegadores baseados em Chromium: todos os perfis (Default, Guest Profile, Profile N)
+        foreach ($n in $navegadores) {
+            $dados = Join-Path $p $n
+            if (-not (Test-Path -LiteralPath $dados)) { continue }
+            $perfis = Get-ChildItem -LiteralPath $dados -Directory -Force -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -eq 'Default' -or $_.Name -eq 'Guest Profile' -or $_.Name -like 'Profile *' }
+            foreach ($perfil in $perfis) {
+                foreach ($c in $cachesNavegador) { $total += Remover-Arquivos (Join-Path $perfil.FullName $c) }
+            }
+        }
+
+        # Firefox
+        foreach ($perfil in Get-ChildItem "$p\AppData\Local\Mozilla\Firefox\Profiles" -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -like '*.default-release' -or $_.Name -like '*.default' }) {
+            $total += Remover-Arquivos (Join-Path $perfil.FullName 'cache2\entries')
+        }
+
+        Write-Host ("    - {0}: {1} liberados" -f $u.Name, (MB ($total - $antes)))
+    }
+
+    Write-Host ''
+    Ok "Limpeza concluída! Total liberado: $(MB $total) (arquivos em uso foram mantidos)."
+    Escrever-Log "Limpeza Temporários 3.0: $(MB $total)"
 }
 
 function Reparar-ArquivosWindows {
@@ -916,7 +1005,7 @@ function Ver-Log {
 
 $opcoes = [ordered]@{
     '1'  = @('Limpeza de arquivos temporários', ${function:Limpar-Temporarios})
-    '2'  = @('Limpeza de disco avançada', ${function:Limpeza-Avancada})
+    '2'  = @('Limpeza Temporários 3.0 (sistema, todos os usuários e navegadores)', ${function:Limpeza-Temporarios3})
     '3'  = @('Verificar e reparar arquivos do Windows (SFC)', ${function:Reparar-ArquivosWindows})
     '4'  = @('Reparar a imagem do Windows (DISM)', ${function:Reparar-ImagemWindows})
     '5'  = @('Verificar o disco C:', ${function:Verificar-Disco})
