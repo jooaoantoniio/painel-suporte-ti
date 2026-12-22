@@ -101,11 +101,100 @@ function Limpar-Temporarios {
     Escrever-Log "Limpeza de temporários: $(MB $total)"
 }
 
-function Limpeza-Avancada {
-    Titulo 'Limpeza de disco avançada'
-    Write-Host 'Abre a Limpeza de Disco do Windows (inclui arquivos de sistema e de atualizações).'
-    Start-Process cleanmgr.exe -ArgumentList '/d C:'
-    Escrever-Log 'Abriu a Limpeza de Disco'
+# Apaga os arquivos que batem com o filtro, também nas subpastas (como o "del /f /s /q").
+# Devolve quantos bytes foram de fato apagados; arquivos em uso são ignorados.
+function Remover-Arquivos([string]$pasta, [string]$filtro = '*') {
+    if (-not (Test-Path -LiteralPath $pasta)) { return 0 }
+    $liberado = 0
+    foreach ($f in Get-ChildItem -LiteralPath $pasta -Recurse -Force -File -Filter $filtro -ErrorAction SilentlyContinue) {
+        try { $tam = $f.Length; Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $liberado += $tam } catch {}
+    }
+    return $liberado
+}
+
+# Limpeza Temporários 3.0: sistema + todos os perfis de usuário + navegadores e aplicativos.
+function Limpeza-Temporarios3 {
+    Titulo 'Limpeza Temporários 3.0'
+    Aviso 'Vai FECHAR Edge, Chrome, Firefox, Vivaldi, Brave e OneDrive, esvaziar a Lixeira e DESATIVAR a hibernação.'
+    Write-Host 'Limpa o Windows e TODOS os perfis de usuário deste PC. Salve o que estiver aberto nos navegadores.'
+    if (-not (Confirmar 'Continuar?')) { Aviso 'Operação cancelada.'; return }
+    $total = 0
+
+    # --- Etapa 1: sistema ---
+    Write-Host ''
+    Write-Host '[+] Limpando Lixeira, temporários do Windows e desativando a hibernação...' -ForegroundColor DarkCyan
+    powercfg.exe /hibernate off
+    Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+    $win = "$env:SystemDrive\Windows"
+    $total += Remover-Arquivos "$win\Temp"
+    $total += Remover-Arquivos "$win\Logs\CBS" '*.log'
+    $total += Remover-Arquivos "$win\Panther" '*.log'
+    $total += Remover-Arquivos "$win\SoftwareDistribution" '*.log'
+    if (Test-Path "$win\setupact.log") { $total += (Get-Item "$win\setupact.log").Length; Remove-Item "$win\setupact.log" -Force -ErrorAction SilentlyContinue }
+    Write-Host '    - Limpando cache do Prefetch...'
+    $total += Remover-Arquivos "$env:SystemRoot\Prefetch"
+    $total += Remover-Arquivos "$env:ProgramData\VMware\logs" '*.log'
+    $total += Remover-Arquivos "$env:ProgramFiles\Google\Chrome\Application\SetupMetrics" '*.pma'
+    $total += Remover-Arquivos "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\SetupMetrics" '*.pma'
+    Write-Host ("    Sistema: {0} liberados" -f (MB $total))
+
+    # --- Etapa 2: perfis de usuário ---
+    Write-Host ''
+    Write-Host '[+] Limpando temporários de TODOS os perfis de usuário...' -ForegroundColor DarkCyan
+    # Fecha os programas uma vez só, para os arquivos não ficarem bloqueados.
+    Get-Process msedge, chrome, firefox, vivaldi, brave, OneDrive -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+
+    $cachesNavegador = 'Cache\Cache_Data', 'Code Cache\js', 'Code Cache\wasm', 'GPUCache',
+        'Service Worker\CacheStorage', 'Service Worker\Database', 'Service Worker\ScriptCache'
+    $navegadores = 'AppData\Local\Microsoft\Edge\User Data', 'AppData\Local\Google\Chrome\User Data',
+        'AppData\Local\Vivaldi\User Data', 'AppData\Local\BraveSoftware\Brave-Browser\User Data'
+
+    foreach ($u in Get-ChildItem "$env:SystemDrive\Users" -Directory -Force -ErrorAction SilentlyContinue) {
+        $p = $u.FullName
+        if (-not (Test-Path "$p\AppData\Local")) { continue }
+        $antes = $total
+
+        # Temp, logs e dumps
+        $total += Remover-Arquivos "$p\AppData\Local\Temp"
+        $total += Remover-Arquivos "$p\AppData\Local\CrashDumps" '*.dmp'
+        $total += Remover-Arquivos "$p\AppData\Local\Microsoft" '*.log'
+        $total += Remover-Arquivos "$p\AppData\Local\Microsoft\Windows\Explorer" '*.db'
+        $total += Remover-Arquivos "$p\AppData\Local\Microsoft\Windows\WebCache" '*.log'
+
+        # Aplicativos: Adobe, Spotify, OneDrive, TeamViewer
+        $total += Remover-Arquivos "$p\AppData\Roaming\Adobe\Common\Media Cache files"
+        $total += Remover-Arquivos "$p\AppData\Roaming\Adobe" '*.log'
+        $total += Remover-Arquivos "$p\AppData\Local\Spotify\Data"
+        $total += Remover-Arquivos "$p\AppData\Local\Spotify\Browser\Cache\Cache_Data"
+        $total += Remover-Arquivos "$p\AppData\Local\Spotify\Browser\GPUCache"
+        $total += Remover-Arquivos "$p\AppData\Local\Microsoft\OneDrive" '*.odl'
+        $total += Remover-Arquivos "$p\AppData\Local\Microsoft\OneDrive\setup\logs" '*.log'
+        $total += Remover-Arquivos "$p\AppData\Local\TeamViewer\EdgeBrowserControl\Persistent"
+
+        # Navegadores baseados em Chromium: todos os perfis (Default, Guest Profile, Profile N)
+        foreach ($n in $navegadores) {
+            $dados = Join-Path $p $n
+            if (-not (Test-Path -LiteralPath $dados)) { continue }
+            $perfis = Get-ChildItem -LiteralPath $dados -Directory -Force -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -eq 'Default' -or $_.Name -eq 'Guest Profile' -or $_.Name -like 'Profile *' }
+            foreach ($perfil in $perfis) {
+                foreach ($c in $cachesNavegador) { $total += Remover-Arquivos (Join-Path $perfil.FullName $c) }
+            }
+        }
+
+        # Firefox
+        foreach ($perfil in Get-ChildItem "$p\AppData\Local\Mozilla\Firefox\Profiles" -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -like '*.default-release' -or $_.Name -like '*.default' }) {
+            $total += Remover-Arquivos (Join-Path $perfil.FullName 'cache2\entries')
+        }
+
+        Write-Host ("    - {0}: {1} liberados" -f $u.Name, (MB ($total - $antes)))
+    }
+
+    Write-Host ''
+    Ok "Limpeza concluída! Total liberado: $(MB $total) (arquivos em uso foram mantidos)."
+    Escrever-Log "Limpeza Temporários 3.0: $(MB $total)"
 }
 
 function Reparar-ArquivosWindows {
@@ -178,29 +267,120 @@ function Info-Rede {
     $wifi = netsh wlan show interfaces 2>$null | Select-String 'SSID|Sinal|Signal' | Select-Object -First 3
     if ($wifi) { Write-Host 'Wi-Fi:'; $wifi | ForEach-Object { Write-Host "  $($_.Line.Trim())" } }
     Escrever-Log 'Consultou informações de rede'
+    Write-Host ''
+    if (Confirmar 'Ver a configuração completa (ipconfig /all)?') { ipconfig /all }
 }
 
-function Testar-Conexao {
-    Titulo 'Testes de conectividade'
-    $gateway = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4DefaultGateway.NextHop
-    $testes = @(
-        @{ Nome = 'Roteador (gateway)'; Alvo = $gateway; Porta = $null },
-        @{ Nome = 'Internet (8.8.8.8)'; Alvo = '8.8.8.8'; Porta = $null },
-        @{ Nome = 'DNS (google.com)'; Alvo = 'google.com'; Porta = 443 },
-        @{ Nome = 'Microsoft 365 / Outlook'; Alvo = 'outlook.office365.com'; Porta = 443 },
-        @{ Nome = 'SharePoint da empresa'; Alvo = $SharePointEmpresa; Porta = 443 },
-        @{ Nome = 'Teams'; Alvo = 'teams.microsoft.com'; Porta = 443 }
-    )
-    foreach ($t in $testes) {
-        if (-not $t.Alvo) { Erro "$($t.Nome): sem gateway (cabo/Wi-Fi desconectado?)"; continue }
-        if ($t.Porta) { $ok = Test-NetConnection $t.Alvo -Port $t.Porta -InformationLevel Quiet -WarningAction SilentlyContinue }
-        else { $ok = Test-Connection $t.Alvo -Count 2 -Quiet }
-        if ($ok) { Ok "$($t.Nome)" } else { Erro "$($t.Nome) não respondeu" }
-    }
+# Gateway da rota padrão preferida pelo Windows (ignora VPNs/placas virtuais com gateway 0.0.0.0).
+function Obter-Gateway {
+    Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+        Where-Object { $_.NextHop -ne '0.0.0.0' } |
+        Sort-Object { $_.RouteMetric + (Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).InterfaceMetric } |
+        Select-Object -First 1 -ExpandProperty NextHop
+}
+
+function Cor-Latencia([double]$ms) { if ($ms -ge 150) { 'Red' } elseif ($ms -ge 80) { 'Yellow' } else { 'Green' } }
+
+# Ping um a um, mostrando a latência colorida, a perda e a média.
+function Testar-Ping([string]$alvo, [string]$nome, [int]$vezes = 10) {
     Write-Host ''
-    Write-Host 'Leitura: falhou o roteador = problema no cabo/Wi-Fi; roteador ok e internet não = link da operadora;'
-    Write-Host 'internet ok e Microsoft não = DNS/firewall ou instabilidade da Microsoft.'
-    Escrever-Log 'Testes de conectividade'
+    Write-Host "--- Ping: $nome ($alvo) ---" -ForegroundColor DarkCyan
+    $tempos = @(); $perdidos = 0
+    for ($i = 1; $i -le $vezes; $i++) {
+        try {
+            $r = Test-Connection -ComputerName $alvo -Count 1 -ErrorAction Stop
+            $ms = [double]$r.ResponseTime; $tempos += $ms
+            Write-Host ('  {0,2}/{1}  {2} ms' -f $i, $vezes, $ms) -ForegroundColor (Cor-Latencia $ms)
+        } catch { $perdidos++; Write-Host ('  {0,2}/{1}  SEM RESPOSTA' -f $i, $vezes) -ForegroundColor Red }
+    }
+    $perda = [math]::Round($perdidos * 100 / $vezes, 1)
+    $media = if ($tempos.Count) { [math]::Round(($tempos | Measure-Object -Average).Average, 1) } else { $null }
+    $texto = "Perda: $perda%" + $(if ($null -ne $media) { " | Média: $media ms" } else { '' })
+    if ($perdidos -eq $vezes) { Erro "$nome não respondeu. $texto" }
+    elseif ($perdidos -gt 0 -or $media -ge 80) { Aviso "$nome instável. $texto" }
+    else { Ok "$nome. $texto" }
+    return [pscustomobject]@{ Ok = ($perdidos -lt $vezes); Perda = $perda; Media = $media }
+}
+
+function Testar-Porta([string]$alvo, [int]$porta = 443, [int]$msLimite = 5000) {
+    $cliente = New-Object Net.Sockets.TcpClient
+    try {
+        $tentativa = $cliente.BeginConnect($alvo, $porta, $null, $null)
+        if ($tentativa.AsyncWaitHandle.WaitOne($msLimite, $false)) { $cliente.EndConnect($tentativa); return $true }
+        return $false
+    } catch { return $false } finally { $cliente.Close() }
+}
+
+function Diagnostico-Completo {
+    Titulo 'Diagnóstico completo da rede'
+    Write-Host 'Leva cerca de 1 minuto. Verde: até 79 ms | Amarelo: 80-149 ms | Vermelho: 150 ms ou mais.' -ForegroundColor DarkGray
+
+    $gateway = Obter-Gateway
+    if ($gateway) { $roteador = Testar-Ping $gateway 'Roteador (gateway)' 4 }
+    else { Erro 'Sem gateway: cabo ou Wi-Fi desconectado?'; $roteador = [pscustomobject]@{ Ok = $false } }
+    $net1 = Testar-Ping '1.1.1.1' 'Internet (Cloudflare)' 10
+    $net2 = Testar-Ping '8.8.8.8' 'Internet (Google)' 10
+
+    Write-Host ''
+    Write-Host '--- DNS e serviços (HTTPS, porta 443) ---' -ForegroundColor DarkCyan
+    try { Resolve-DnsName 'www.microsoft.com' -ErrorAction Stop | Out-Null; $dns = $true; Ok 'Resolução de DNS (www.microsoft.com)' }
+    catch { $dns = $false; Erro 'Resolução de DNS falhou' }
+    $servicos = [ordered]@{
+        'Microsoft (www.microsoft.com)' = 'www.microsoft.com'
+        'Microsoft 365 / Outlook'       = 'outlook.office365.com'
+        'Teams'                         = 'teams.microsoft.com'
+        'SharePoint da empresa'         = $SharePointEmpresa
+    }
+    $falhasServico = 0
+    foreach ($s in $servicos.Keys) {
+        if (Testar-Porta $servicos[$s]) { Ok $s } else { $falhasServico++; Erro "$s não respondeu" }
+    }
+
+    Write-Host ''
+    Write-Host '--- Rota até 1.1.1.1 ---' -ForegroundColor DarkCyan
+    tracert -d -w 700 -h 12 1.1.1.1
+
+    Write-Host ''
+    Write-Host '--- Conclusão ---' -ForegroundColor DarkCyan
+    if (-not $roteador.Ok) { Erro 'O roteador não responde: problema no cabo, Wi-Fi ou na placa de rede deste PC.' }
+    elseif (-not ($net1.Ok -or $net2.Ok)) { Erro 'Roteador ok, mas sem internet: link da operadora ou firewall.' }
+    elseif (-not $dns) { Erro 'Internet ok, mas o DNS falha: tente "Limpar cache de DNS" ou verifique o DNS configurado.' }
+    elseif ($falhasServico) { Aviso 'Internet ok, mas algum serviço não respondeu: firewall/proxy ou instabilidade do serviço.' }
+    elseif ($net1.Perda -gt 0 -or $net2.Perda -gt 0 -or $net1.Media -ge 80 -or $net2.Media -ge 80) { Aviso 'Conexão funcionando, mas com perda ou lentidão. Use o ping em tempo real para acompanhar.' }
+    else { Ok 'Rede funcionando normalmente.' }
+    Escrever-Log ("Diagnóstico de rede: gateway {0}, perda {1}%/{2}%, DNS {3}, serviços com falha {4}" -f $(if ($roteador.Ok) { 'ok' } else { 'falhou' }), $net1.Perda, $net2.Perda, $(if ($dns) { 'ok' } else { 'falhou' }), $falhasServico)
+}
+
+function Ping-TempoReal {
+    Titulo 'Ping em tempo real (1.1.1.1)'
+    Aviso 'Pressione Q para parar.'
+    Write-Host 'Verde: até 79 ms | Amarelo: 80-149 ms | Vermelho: 150 ms ou mais.' -ForegroundColor DarkGray
+    $total = 0; $perdidos = 0
+    while ($true) {
+        $total++
+        $hora = Get-Date -Format 'HH:mm:ss'
+        try {
+            $r = Test-Connection '1.1.1.1' -Count 1 -ErrorAction Stop
+            $ms = [double]$r.ResponseTime
+            Write-Host "  $hora  $ms ms" -ForegroundColor (Cor-Latencia $ms)
+        } catch { $perdidos++; Write-Host "  $hora  SEM RESPOSTA" -ForegroundColor Red }
+        for ($j = 0; $j -lt 10; $j++) {
+            Start-Sleep -Milliseconds 100
+            if ([Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'Q') {
+                Write-Host ''
+                Write-Host ("Enviados: {0} | Perdidos: {1} ({2:N1}%)" -f $total, $perdidos, (100 * $perdidos / $total))
+                Escrever-Log "Ping em tempo real: $total enviados, $perdidos perdidos"
+                return
+            }
+        }
+    }
+}
+
+function Teste-Velocidade {
+    Titulo 'Teste de velocidade da internet'
+    Start-Process 'https://www.speedtest.net/'
+    Ok 'Speedtest aberto no navegador padrão. Clique em "GO".'
+    Escrever-Log 'Abriu o teste de velocidade (speedtest.net)'
 }
 
 function Limpar-DNS {
@@ -209,7 +389,42 @@ function Limpar-DNS {
     Escrever-Log 'Flush DNS'
 }
 
-function Abrir-ConexoesRede { Start-Process ncpa.cpl; Escrever-Log 'Abriu Conexões de Rede' }
+function Abrir-ConexoesRede { Start-Process ncpa.cpl; Ok 'Conexões de Rede aberto.'; Escrever-Log 'Abriu Conexões de Rede' }
+
+# Submenu que reúne todas as ferramentas de rede.
+function Menu-Rede {
+    $itens = [ordered]@{
+        '1' = @('Diagnóstico completo (roteador, internet, DNS, Microsoft 365, rota)', ${function:Diagnostico-Completo})
+        '2' = @('Ping em tempo real', ${function:Ping-TempoReal})
+        '3' = @('Informações de rede (IP, gateway, DNS, Wi-Fi)', ${function:Info-Rede})
+        '4' = @('Teste de velocidade (Speedtest.net)', ${function:Teste-Velocidade})
+        '5' = @('Limpar cache de DNS', ${function:Limpar-DNS})
+        '6' = @('Abrir Conexões de Rede', ${function:Abrir-ConexoesRede})
+        '7' = @('Reset de rede (IP, Winsock e DNS) - exige reiniciar', ${function:Reset-Rede})
+    }
+    while ($true) {
+        Clear-Host
+        Write-Host '============================================================' -ForegroundColor DarkCyan
+        Write-Host '            FERRAMENTA DE DIAGNÓSTICO DE REDE' -ForegroundColor Cyan
+        Write-Host '============================================================' -ForegroundColor DarkCyan
+        Write-Host ' Legenda: ' -NoNewline
+        Write-Host '[OK] funcionando  ' -ForegroundColor Green -NoNewline
+        Write-Host '[!] atenção  ' -ForegroundColor Yellow -NoNewline
+        Write-Host '[X] falha' -ForegroundColor Red
+        Write-Host ''
+        foreach ($k in $itens.Keys) { Write-Host (' [{0}] {1}' -f $k, $itens[$k][0]) }
+        Write-Host ''
+        Write-Host ' [0] Voltar ao menu principal'
+        Write-Host ''
+        $op = (Read-Host 'Escolha uma opção').Trim()
+        if ($op -eq '0' -or $op -eq '') { return }
+        if ($itens.Contains($op)) {
+            try { & $itens[$op][1] }
+            catch { Erro $_.Exception.Message; Escrever-Log "ERRO na ferramenta de rede, opção ${op}: $($_.Exception.Message)" }
+            Write-Host ''; Read-Host 'Enter para voltar à ferramenta de rede' | Out-Null
+        } else { Aviso 'Opção inválida.'; Start-Sleep -Seconds 1 }
+    }
+}
 
 function Reconectar-Athena {
     Titulo 'Reconectar Athena'
@@ -248,6 +463,48 @@ function Limpar-FilaImpressao {
     if ((Get-Service Spooler).Status -eq 'Running') { Ok 'Fila limpa e serviço de impressão reiniciado.' }
     else { Erro 'O serviço de impressão não voltou. Verifique em services.msc.' }
     Escrever-Log 'Limpou a fila de impressão'
+}
+
+function Limpar-CacheCupom {
+    Titulo 'Limpeza de cache das impressoras de cupom'
+    Aviso 'Cancela trabalhos pendentes de TODAS as impressoras deste PC.'
+    Write-Host 'Não remove drivers, portas ou configurações.'
+    Write-Host ''
+    if (-not (Confirmar 'Deseja continuar?')) { Aviso 'Operação cancelada pelo usuário.'; return }
+
+    Write-Host ''
+    Write-Host 'Parando serviço Spooler...'
+    Stop-Service Spooler -Force -ErrorAction SilentlyContinue
+    try { (Get-Service Spooler).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20)) } catch {}
+    if ((Get-Service Spooler).Status -ne 'Stopped') {
+        Erro 'Spooler não parou. Nenhum arquivo removido.'
+        Escrever-Log 'Limpeza de cache de cupom: Spooler não parou'
+        return
+    }
+
+    $spool = "$env:SystemRoot\System32\spool\PRINTERS"
+    Write-Host 'Removendo arquivos temporários da fila...'
+    Remove-Item "$spool\*.SPL", "$spool\*.SHD" -Force -ErrorAction SilentlyContinue
+    $restantes = @(Get-ChildItem "$spool\*.SPL", "$spool\*.SHD" -ErrorAction SilentlyContinue).Count
+
+    Write-Host 'Iniciando serviço Spooler...'
+    Start-Service Spooler -ErrorAction SilentlyContinue
+    try { (Get-Service Spooler).WaitForStatus('Running', [TimeSpan]::FromSeconds(20)) } catch {}
+    if ((Get-Service Spooler).Status -ne 'Running') {
+        Erro 'Spooler não iniciou. Verifique o serviço em services.msc.'
+        Escrever-Log 'Limpeza de cache de cupom: Spooler não iniciou'
+        return
+    }
+
+    Write-Host ''
+    if ($restantes -gt 0) {
+        Aviso "Concluído com avisos: $restantes arquivo(s) não foram removidos."
+        Escrever-Log "Limpeza de cache de cupom com avisos ($restantes arquivos restantes)"
+    } else {
+        Ok 'Limpeza realizada com sucesso! Fila de impressão limpa.'
+        Escrever-Log 'Limpeza de cache das impressoras de cupom'
+    }
+    Write-Host 'Teste uma nova impressão de cupom.'
 }
 
 function Listar-Impressoras {
@@ -362,7 +619,7 @@ function Instalar-Impressoras {
     Write-Host 'Abrindo a instalação em outra janela. Aguarde ela terminar...' -ForegroundColor DarkGray
     $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$copia`"" -Wait -PassThru
     if ($proc.ExitCode -eq 0) { Ok 'Instalação das impressoras finalizada.' }
-    else { Aviso "A instalação terminou com código $($proc.ExitCode). Confira se as impressoras apareceram (opção 13)." }
+    else { Aviso "A instalação terminou com código $($proc.ExitCode). Confira se as impressoras apareceram (opção 11)." }
     Escrever-Log "Instalou impressoras (Projeto Selene.ps1, código $($proc.ExitCode))"
 }
 
@@ -748,43 +1005,43 @@ function Ver-Log {
 
 $opcoes = [ordered]@{
     '1'  = @('Limpeza de arquivos temporários', ${function:Limpar-Temporarios})
-    '2'  = @('Limpeza de disco avançada', ${function:Limpeza-Avancada})
+    '2'  = @('Limpeza Temporários 3.0 (sistema, todos os usuários e navegadores)', ${function:Limpeza-Temporarios3})
     '3'  = @('Verificar e reparar arquivos do Windows (SFC)', ${function:Reparar-ArquivosWindows})
     '4'  = @('Reparar a imagem do Windows (DISM)', ${function:Reparar-ImagemWindows})
     '5'  = @('Verificar o disco C:', ${function:Verificar-Disco})
     '6'  = @('Saúde do disco (HD/SSD)', ${function:Saude-Disco})
-    '7'  = @('Reset de rede (IP, Winsock e DNS)', ${function:Reset-Rede})
-    '8'  = @('Informações de rede', ${function:Info-Rede})
-    '9'  = @('Testes de conectividade', ${function:Testar-Conexao})
-    '10' = @('Limpar cache de DNS', ${function:Limpar-DNS})
-    '11' = @('Abrir Conexões de Rede', ${function:Abrir-ConexoesRede})
-    '12' = @('Reconectar Athena', ${function:Reconectar-Athena})
-    '13' = @('Limpar fila de impressão travada', ${function:Limpar-FilaImpressao})
-    '14' = @('Listar impressoras', ${function:Listar-Impressoras})
-    '15' = @('Instalar impressoras', ${function:Instalar-Impressoras})
-    '16' = @('Localizar e testar impressora por setor', ${function:Testar-Impressora})
-    '17' = @('Informações do sistema', ${function:Info-Sistema})
-    '18' = @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador})
-    '19' = @('Monitor de recursos e processos', ${function:Monitor-Recursos})
-    '20' = @('Dispositivos com erro', ${function:Dispositivos-ComErro})
-    '21' = @('Atualizar drivers (Windows Update)', ${function:Atualizar-Drivers})
-    '22' = @('Backup dos drivers', ${function:Backup-Drivers})
-    '23' = @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows})
-    '24' = @('Limpar cache do Teams', ${function:Limpar-CacheTeams})
-    '25' = @('Reparar Microsoft 365 / Outlook', ${function:Reparar-Office})
-    '26' = @('Instalar Power BI Desktop', ${function:Instalar-PowerBI})
-    '27' = @('Instalar Microsoft 365 / Office', ${function:Instalar-Office365})
-    '28' = @('Ver registro de ações deste PC', ${function:Ver-Log})
+    '7'  = @('Ferramenta de diagnóstico de rede (testes, ping, IP, DNS, reset...)', ${function:Menu-Rede})
+    '8'  = @('Reconectar Athena', ${function:Reconectar-Athena})
+    '9'  = @('Limpar fila de impressão travada', ${function:Limpar-FilaImpressao})
+    '10' = @('Limpeza de cache das impressoras de cupom', ${function:Limpar-CacheCupom})
+    '11' = @('Listar impressoras', ${function:Listar-Impressoras})
+    '12' = @('Instalar impressoras', ${function:Instalar-Impressoras})
+    '13' = @('Localizar e testar impressora por setor', ${function:Testar-Impressora})
+    '14' = @('Informações do sistema', ${function:Info-Sistema})
+    '15' = @('Especificações completas (memória, processador, discos...)', ${function:Especificacoes-Computador})
+    '16' = @('Monitor de recursos e processos', ${function:Monitor-Recursos})
+    '17' = @('Dispositivos com erro', ${function:Dispositivos-ComErro})
+    '18' = @('Atualizar drivers (Windows Update)', ${function:Atualizar-Drivers})
+    '19' = @('Backup dos drivers', ${function:Backup-Drivers})
+    '20' = @('Procurar atualizações do Windows', ${function:Atualizacoes-Windows})
+    '21' = @('Limpar cache do Teams', ${function:Limpar-CacheTeams})
+    '22' = @('Reparar Microsoft 365 / Outlook', ${function:Reparar-Office})
+    '23' = @('Instalar Power BI Desktop', ${function:Instalar-PowerBI})
+    '24' = @('Instalar Microsoft 365 / Office', ${function:Instalar-Office365})
+    '25' = @('Ver registro de ações deste PC', ${function:Ver-Log})
 }
+
+# Opções que têm menu próprio e não precisam do "Enter para voltar" ao sair.
+$semPausa = @('7')
 
 $grupos = [ordered]@{
     'MANUTENÇÃO DO SISTEMA' = '1', '2', '3', '4', '5', '6'
-    'REDE E INTERNET'       = '7', '8', '9', '10', '11', '12'
-    'IMPRESSÃO'             = '13', '14', '15', '16'
-    'DIAGNÓSTICO'           = '17', '18', '19'
-    'DRIVERS E ATUALIZAÇÕES' = '20', '21', '22', '23'
-    'MICROSOFT 365'         = '24', '25', '26', '27'
-    'TI'                    = , '28'
+    'REDE E INTERNET'       = '7', '8'
+    'IMPRESSÃO'             = '9', '10', '11', '12', '13'
+    'DIAGNÓSTICO'           = '14', '15', '16'
+    'DRIVERS E ATUALIZAÇÕES' = '17', '18', '19', '20'
+    'MICROSOFT 365'         = '21', '22', '23', '24'
+    'TI'                    = , '25'
 }
 
 function Mostrar-Menu {
@@ -818,7 +1075,7 @@ while ($true) {
     if ($opcoes.Contains($escolha)) {
         try { & $opcoes[$escolha][1] }
         catch { Erro $_.Exception.Message; Escrever-Log "ERRO na opção ${escolha}: $($_.Exception.Message)" }
-        Pausar
+        if ($escolha -notin $semPausa) { Pausar }
     } else {
         Aviso 'Opção inválida.'
         Start-Sleep -Seconds 1
